@@ -61,6 +61,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
       - shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
