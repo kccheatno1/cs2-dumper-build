@@ -1,0 +1,72 @@
+name: build
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.find.outputs.skip }}
+      sha: ${{ steps.find.outputs.sha }}
+      sha7: ${{ steps.find.outputs.sha7 }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          best_sha=""
+          best_date=""
+          for p in src Cargo.toml Cargo.lock; do
+            line=$(gh api "repos/a2x/cs2-dumper/commits?sha=main&path=$p&per_page=1" \
+              --jq '.[0] // empty | "\(.commit.committer.date) \(.sha)"')
+            [ -z "$line" ] && continue
+            d=${line%% *}
+            s=${line##* }
+            if [ -z "$best_date" ] || [[ "$d" > "$best_date" ]]; then
+              best_date=$d
+              best_sha=$s
+            fi
+          done
+          [ -n "$best_sha" ] || exit 1
+          sha7=${best_sha:0:7}
+          echo "sha=$best_sha" >> "$GITHUB_OUTPUT"
+          echo "sha7=$sha7" >> "$GITHUB_OUTPUT"
+          if gh api "repos/$REPO/releases/tags/dumper-src-$sha7" --silent 2>/dev/null; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: a2x/cs2-dumper
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA7: ${{ needs.check.outputs.sha7 }}
+        run: |
+          set -euo pipefail
+          gh release create "dumper-src-$SHA7" target/release/cs2-dumper.exe \
+            --repo "$REPO" --latest --title "dumper-src-$SHA7" --notes ""
